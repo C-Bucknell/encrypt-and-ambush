@@ -2027,7 +2027,7 @@
             // stale render would then overwrite the fresh one, leaving Resolve disabled. Run it after this render finishes.
             if (cr.timerEnded && winnerId && !cr.choice) {
                 const ref = gameRef; // the game this render was for — skip if the console has switched games meanwhile
-                setTimeout(() => { if (gameRef === ref) openCrackerChoice(g, winnerId, ref); }, 0);
+                setTimeout(() => { if (gameRef === ref && teacherListenerAttached) openCrackerChoice(g, winnerId, ref); }, 0);
             }
             const choice = cr.choice;
             const waitingOnChoice = !!(winnerId && (!choice || !choice.action));
@@ -2100,12 +2100,14 @@
                     outcome = 'removed';
                     const teams = { ...cur.teams }; delete teams[id];
                     const colours = { ...(cur.colours || {}) };
-                    if (team.colour && colours[team.colour] === id) delete colours[team.colour];
+                    Object.keys(colours).forEach(c => { if (colours[c] === id) delete colours[c]; }); // every colour this id holds
                     const grid = { ...(cur.grid || {}) };
                     if (team.colour) Object.keys(grid).forEach(sq => { if (grid[sq] === team.colour) delete grid[sq]; });
                     return { ...cur, teams, colours, grid, log: [...(cur.log || []), `[Lobby] ${team.name} was removed by the console.`] };
                 });
-                if (!res.committed && outcome === 'started') tellUser(`${t.name} wasn't removed — the game has already started.`);
+                if (!res.committed) tellUser(outcome === 'started'
+                    ? `${t.name} wasn't removed — the game has already started.`
+                    : `${t.name} wasn't removed — the team has already left or the game was reset.`);
             } catch (e) { tellUser('Could not remove the team: ' + e.message); }
         }
 
@@ -3267,19 +3269,24 @@
         </div>
     </div>
     <script>
-        /** In-page replacement for alert(): one OK button. */
-        function tellUser(message) {
-            const cancel = document.getElementById('confirm-cancel');
-            cancel.classList.add('hidden');
-            return askConfirm(message, 'OK').finally(() => cancel.classList.remove('hidden'));
+        // Confirms and notices share one box, so they queue: a notice never replaces a question that's still open.
+        let dialogQueue = Promise.resolve();
+        function queueDialog(message, okLabel, withCancel) {
+            const p = dialogQueue.then(() => showDialog(message, okLabel, withCancel));
+            dialogQueue = p.catch(() => {});
+            return p;
         }
+        /** In-page replacement for alert(): one OK button. */
+        function tellUser(message) { return queueDialog(message, 'OK', false); }
         /** In-page replacement for confirm(): resolves true (OK) or false (Cancel / Esc / click outside). */
-        function askConfirm(message, okLabel) {
+        function askConfirm(message, okLabel) { return queueDialog(message, okLabel, true); }
+        function showDialog(message, okLabel, withCancel) {
             return new Promise(resolve => {
                 const overlay = document.getElementById('confirm-overlay');
                 const ok = document.getElementById('confirm-ok'), cancel = document.getElementById('confirm-cancel');
                 document.getElementById('confirm-msg').textContent = message;
                 ok.textContent = okLabel || 'OK';
+                cancel.classList.toggle('hidden', !withCancel);
                 const done = v => {
                     overlay.classList.add('hidden');
                     ok.onclick = cancel.onclick = overlay.onclick = null;
@@ -3295,7 +3302,7 @@
                 overlay.onclick = e => { if (e.target === overlay) done(false); };
                 document.addEventListener('keydown', onKey, true);
                 overlay.classList.remove('hidden');
-                cancel.focus();
+                (withCancel ? cancel : ok).focus();
             });
         }
     </script>
