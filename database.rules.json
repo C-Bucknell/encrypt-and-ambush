@@ -42,12 +42,12 @@
         ".validate": "!data.exists() || newData.child('ownerUid').val() === data.child('ownerUid').val()",
         "colours": {
           "$colour": {
-            ".write": "auth != null && !data.exists() && newData.val() === auth.uid && root.child('games/' + $code + '/status').val() === 'open' && root.child('games/' + $code + '/phase').val() === 'lobby'"
+            ".write": "auth != null && auth.token.firebase.sign_in_provider === 'anonymous' && !data.exists() && newData.val() === auth.uid && root.child('games/' + $code + '/status').val() === 'open' && root.child('games/' + $code + '/phase').val() === 'lobby'"
           }
         },
         "teams": {
           "$uid": {
-            ".write": "auth != null && auth.uid === $uid && newData.exists() && (data.exists() || (root.child('games/' + $code + '/status').val() === 'open' && root.child('games/' + $code + '/phase').val() === 'lobby' && root.child('games/' + $code + '/colours/' + newData.child('colour').val()).val() === auth.uid))",
+            ".write": "auth != null && auth.uid === $uid && newData.exists() && (data.exists() || (auth.token.firebase.sign_in_provider === 'anonymous' && root.child('games/' + $code + '/status').val() === 'open' && root.child('games/' + $code + '/phase').val() === 'lobby' && root.child('games/' + $code + '/colours/' + newData.child('colour').val()).val() === auth.uid))",
             ".validate": "auth.uid !== $uid || root.child('games/' + $code + '/ownerUid').val() === auth.uid || (!data.exists() && newData.child('score').val() === 0 && !newData.child('stolen').exists() && !newData.child('lost').exists()) || (data.exists() && newData.child('score').val() === data.child('score').val() && newData.child('stolen').val() === data.child('stolen').val() && newData.child('lost').val() === data.child('lost').val() && newData.child('colour').val() === data.child('colour').val() && (newData.child('shift').val() === data.child('shift').val() || root.child('games/' + $code + '/phase').val() === 'lobby'))"
           }
         },

@@ -2025,7 +2025,10 @@
             // Once the clock stops with a winner, open the cracker's choice (BLOCK / CHANGE).
             // Deferred: the transaction can fire this listener again synchronously (re-entrant render), and the rest of this
             // stale render would then overwrite the fresh one, leaving Resolve disabled. Run it after this render finishes.
-            if (cr.timerEnded && winnerId && !cr.choice) setTimeout(() => openCrackerChoice(g, winnerId), 0);
+            if (cr.timerEnded && winnerId && !cr.choice) {
+                const ref = gameRef; // the game this render was for — skip if the console has switched games meanwhile
+                setTimeout(() => { if (gameRef === ref) openCrackerChoice(g, winnerId, ref); }, 0);
+            }
             const choice = cr.choice;
             const waitingOnChoice = !!(winnerId && (!choice || !choice.action));
             document.getElementById('btn-resolve').disabled = !cr.timerEnded || waitingOnChoice;
@@ -2079,13 +2082,31 @@
 
         /** Lobby only: removes a team (a duplicate, a ghost from a student who rejoined on another device, or a teacher test) and frees its colour. */
         async function removeTeam(id) {
-            const g = (await gameRef.once('value')).val() || {};
+            const ref = gameRef; // the game the ✕ was clicked in
+            let g;
+            try { g = (await ref.once('value')).val() || {}; }
+            catch (e) { tellUser('Could not remove the team: ' + e.message); return; }
             const t = (g.teams || {})[id];
             if (!t || g.phase !== 'lobby') return;
             if (!await askConfirm(`Remove ${t.name}${t.colour ? ' (' + cap(t.colour) + ')' : ''} from this game? If it's a real team, they can join again with the code.`, 'Remove team')) return;
-            const updates = { ['teams/' + id]: null, log: [...(g.log || []), `[Lobby] ${t.name} was removed by the console.`] };
-            if (t.colour && (g.colours || {})[t.colour] === id) updates['colours/' + t.colour] = null;
-            await gameRef.update(updates);
+            // Re-check everything against the game as it is now (the confirm box may have been open a while):
+            // still the same session, still in the lobby, team still there; only free the colour if it's still theirs.
+            let outcome = 'removed';
+            try {
+                const res = await ref.transaction(cur => {
+                    if (!cur) return cur;
+                    const team = (cur.teams || {})[id];
+                    if (cur.sessionId !== g.sessionId || cur.phase !== 'lobby' || !team) { outcome = cur.phase !== 'lobby' ? 'started' : 'gone'; return; }
+                    outcome = 'removed';
+                    const teams = { ...cur.teams }; delete teams[id];
+                    const colours = { ...(cur.colours || {}) };
+                    if (team.colour && colours[team.colour] === id) delete colours[team.colour];
+                    const grid = { ...(cur.grid || {}) };
+                    if (team.colour) Object.keys(grid).forEach(sq => { if (grid[sq] === team.colour) delete grid[sq]; });
+                    return { ...cur, teams, colours, grid, log: [...(cur.log || []), `[Lobby] ${team.name} was removed by the console.`] };
+                });
+                if (!res.committed && outcome === 'started') tellUser(`${t.name} wasn't removed — the game has already started.`);
+            } catch (e) { tellUser('Could not remove the team: ' + e.message); }
         }
 
         /** Randomly reassigns colours across all currently joined teams (lobby-only action) — useful if the teacher wants a different colour spread before starting. */
@@ -2178,16 +2199,21 @@
         function stopTimerEarly() { gameRef.child('currentReveal/timerEnded').set(true); }
 
         /** Console-side: records who cracked the message and what they may choose, starting the 15-second choice countdown. Uses a transaction so it's only created once. */
-        function openCrackerChoice(g, winnerId) {
+        function openCrackerChoice(g, winnerId, ref) {
             const cr = g.currentReveal;
             const sub = (g.submissions || {})[cr.team];
             if (!sub) return;
             const colours = Object.values(g.teams || {}).map(t => t.colour).filter(Boolean);
             const opts = crackerOptions(sub.plaintext, teamColour(g, winnerId), colours, g.grid);
             const only = opts.actions.length === 1; // nothing to choose: BLOCK straight away, keep the game moving
-            gameRef.child('currentReveal/choice').transaction(cur => cur || {
-                by: winnerId, deadline: Date.now() + CHOICE_SECONDS * 1000,
-                actions: opts.actions, targets: opts.targets, action: only ? 'block' : null, target: null, only
+            // Only attach the choice to the same intercept this was worked out for: if it has been resolved (or another
+            // console has moved on to the next one) in the meantime, do nothing.
+            (ref || gameRef).child('currentReveal').transaction(cur => {
+                if (!cur || cur.choice || !cur.timerEnded || cur.team !== cr.team || cur.ciphertext !== cr.ciphertext || cur.timerEnd !== cr.timerEnd) return;
+                return { ...cur, choice: {
+                    by: winnerId, deadline: Date.now() + CHOICE_SECONDS * 1000,
+                    actions: opts.actions, targets: opts.targets, action: only ? 'block' : null, target: null, only
+                } };
             });
         }
 
@@ -3241,6 +3267,12 @@
         </div>
     </div>
     <script>
+        /** In-page replacement for alert(): one OK button. */
+        function tellUser(message) {
+            const cancel = document.getElementById('confirm-cancel');
+            cancel.classList.add('hidden');
+            return askConfirm(message, 'OK').finally(() => cancel.classList.remove('hidden'));
+        }
         /** In-page replacement for confirm(): resolves true (OK) or false (Cancel / Esc / click outside). */
         function askConfirm(message, okLabel) {
             return new Promise(resolve => {

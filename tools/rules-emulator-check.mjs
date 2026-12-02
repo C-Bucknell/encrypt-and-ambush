@@ -136,6 +136,17 @@ test('a student cannot take a claimed colour or join with a colour they did not 
   await assertFails(set(ref(stu(3), 'games/GAME/colours/red'), 'stu3'));
   await assertFails(set(ref(stu(3), 'games/GAME/teams/stu3'), { name: 'S3', colour: 'green', shift: 5, score: 0 }));
 });
+test('a signed-in teacher (not anonymous) cannot join a game as a team', async () => {
+  // teach2 is another active teacher, not the owner of GAME
+  await env.withSecurityRulesDisabled(c => set(ref(c.database(), 'teachers/teach2'), { status: 'active', name: 'T2' }));
+  const t2 = db('teach2', MS);
+  await assertFails(set(ref(t2, 'games/GAME/colours/green'), 'teach2'));
+  await env.withSecurityRulesDisabled(c => set(ref(c.database(), 'games/GAME/colours/green'), 'teach2'));
+  await assertFails(set(ref(t2, 'games/GAME/teams/teach2'), { name: 'T', colour: 'green', shift: 5, score: 0 }));
+});
+test('the game owner can remove a team and free its colour in the lobby', async () => {
+  await assertSucceeds(update(ref(teach(), 'games/GAME'), { 'teams/stu1': null, 'colours/red': null }));
+});
 test('no joining when locked, closed or started', async () => {
   for (const patch of [{ status: 'locked' }, { status: 'closed' }, { phase: 'submitting' }]) {
     await env.withSecurityRulesDisabled(c => update(ref(c.database(), 'games/GAME'), { status: 'open', phase: 'lobby', ...patch }));
