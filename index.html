@@ -619,6 +619,7 @@
             display: none !important;
         }
 
+        .team-remove { padding: 2px 7px !important; margin-left: 8px; font-size: 11px !important; line-height: 1.4; }
         .team-list-row {
             display: flex;
             align-items: center;
@@ -1935,7 +1936,8 @@
                     const t = g.teams[id];
                     const swatch = t.colour ? `<span class="team-swatch t-${t.colour}"></span>${cap(t.colour)} · ${CODE_OF[t.colour]}` : `<span class="status-pill unassigned">unassigned</span>`;
                     const rekeyTag = g.rekey ? (t.setupSaved ? ' <span class="txt-green">· new shift saved</span>' : ' <span class="txt-red">· choosing new shift</span>') : '';
-                    return `<div class="team-list-row"><span>${escapeHtml(t.name)}${rekeyTag}</span><span>${swatch}</span></div>`;
+                    const removeBtn = g.phase === 'lobby' ? ` <button class="ghost small team-remove" title="Remove this team (e.g. a duplicate or someone who left)" onclick="removeTeam('${id}')">✕</button>` : '';
+                    return `<div class="team-list-row"><span>${escapeHtml(t.name)}${rekeyTag}</span><span>${swatch}${removeBtn}</span></div>`;
                 }).join('');
             }
             const allHaveColour = ids.length > 0 && ids.every(id => g.teams[id].colour);
@@ -2021,7 +2023,9 @@
             document.getElementById('t-crack-attempts').innerHTML = rows || '<p class="muted">No decryption attempts yet.</p>';
 
             // Once the clock stops with a winner, open the cracker's choice (BLOCK / CHANGE).
-            if (cr.timerEnded && winnerId && !cr.choice) openCrackerChoice(g, winnerId);
+            // Deferred: the transaction can fire this listener again synchronously (re-entrant render), and the rest of this
+            // stale render would then overwrite the fresh one, leaving Resolve disabled. Run it after this render finishes.
+            if (cr.timerEnded && winnerId && !cr.choice) setTimeout(() => openCrackerChoice(g, winnerId), 0);
             const choice = cr.choice;
             const waitingOnChoice = !!(winnerId && (!choice || !choice.action));
             document.getElementById('btn-resolve').disabled = !cr.timerEnded || waitingOnChoice;
@@ -2071,6 +2075,17 @@
                 if (tEl) { tEl.textContent = remaining; tEl.classList.toggle('danger', remaining <= 10); }
                 if (remaining <= 0 && who === 'teacher') { gameRef.child('currentReveal/timerEnded').set(true); }
             });
+        }
+
+        /** Lobby only: removes a team (a duplicate, a ghost from a student who rejoined on another device, or a teacher test) and frees its colour. */
+        async function removeTeam(id) {
+            const g = (await gameRef.once('value')).val() || {};
+            const t = (g.teams || {})[id];
+            if (!t || g.phase !== 'lobby') return;
+            if (!await askConfirm(`Remove ${t.name}${t.colour ? ' (' + cap(t.colour) + ')' : ''} from this game? If it's a real team, they can join again with the code.`, 'Remove team')) return;
+            const updates = { ['teams/' + id]: null, log: [...(g.log || []), `[Lobby] ${t.name} was removed by the console.`] };
+            if (t.colour && (g.colours || {})[t.colour] === id) updates['colours/' + t.colour] = null;
+            await gameRef.update(updates);
         }
 
         /** Randomly reassigns colours across all currently joined teams (lobby-only action) — useful if the teacher wants a different colour spread before starting. */
@@ -2762,7 +2777,15 @@
         }
 
         /* ---- students: join with a code ---- */
+        let joining = false; // stops a double-click / Enter-and-click from running two joins at once
         async function joinWithCode() {
+            if (joining) return;
+            joining = true;
+            const joinBtn = document.getElementById('btn-join');
+            joinBtn.disabled = true;
+            try { await joinWithCodeInner(); } finally { joining = false; joinBtn.disabled = false; }
+        }
+        async function joinWithCodeInner() {
             const statusEl = document.getElementById('join-status-msg');
             const retryBtn = document.getElementById('btn-join-retry');
             retryBtn.classList.add('hidden');
@@ -2771,6 +2794,11 @@
             statusEl.textContent = 'Connecting…';
             let user;
             try { user = await ensureAnon(); } catch (e) { statusEl.textContent = 'Could not connect — check your internet and try again.'; retryBtn.classList.remove('hidden'); return; }
+            if (!user.isAnonymous) {
+                // This browser is signed in as a teacher — joining here would add the teacher as an extra team.
+                statusEl.textContent = 'This browser is signed in as a teacher, so it can\'t join as a team. Students should join on their own device; to test it yourself, use an InPrivate/Incognito window.';
+                return;
+            }
             const uid = user.uid;
             setGame(code);
             let g;
@@ -2967,7 +2995,8 @@
                 const back = msg => { localStorage.removeItem('eaa_session'); show('screen-team-join'); document.getElementById('join-status-msg').textContent = msg; teamListenerAttached = false; gameRef.off(); };
                 if (!g) { back('That game has been deleted by your teacher.'); return; }
                 if (g.status === 'closed') { back('This game has been closed by your teacher.'); return; }
-                if (g.sessionId !== localStorage.getItem('eaa_session') || !g.teams || !g.teams[id]) { back('Your teacher reset the game — enter the code again to rejoin.'); return; }
+                if (g.sessionId !== localStorage.getItem('eaa_session')) { back('Your teacher reset the game — enter the code again to rejoin.'); return; }
+                if (!g.teams || !g.teams[id]) { back('Your team was removed by your teacher — enter the code again to rejoin.'); return; }
                 renderTeamView(g, id);
             }, () => { show('screen-team-join'); document.getElementById('join-status-msg').textContent = 'Lost access to the game.'; });
         }
